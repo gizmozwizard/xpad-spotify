@@ -2,15 +2,10 @@
 import ctypes
 import logging
 import time
-import sys
-from pathlib import Path
 from ctypes import wintypes as w
 
-LOG = Path(__file__).with_name("xpad_raw_input.log")
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
-                    handlers=[logging.FileHandler(LOG, encoding="utf-8"),
-                              logging.StreamHandler(sys.stdout)])
-
+# Do not configure the root logger at import time: the main application
+# owns xpad.log and must receive Raw Input diagnostics and exceptions.
 USER32 = ctypes.WinDLL("user32", use_last_error=True)
 KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
 KERNEL32.GetModuleHandleW.argtypes = [w.LPCWSTR]
