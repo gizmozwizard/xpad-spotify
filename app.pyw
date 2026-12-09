@@ -1,0 +1,173 @@
+import asyncio, threading, queue, sys, os, logging, ctypes, subprocess
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk
+import pystray
+from PIL import Image, ImageDraw
+import display
+import startup as startup_task
+from ctypes import wintypes as W
+
+ROOT=Path(__file__).resolve().parent
+STARTUP=Path(os.environ['APPDATA'])/'Microsoft/Windows/Start Menu/Programs/Startup/XPAD Spotify.vbs'
+logging.basicConfig(filename=str(ROOT/'xpad.log'),level=logging.INFO,format='%(asctime)s %(message)s')
+mutex=ctypes.windll.kernel32.CreateMutexW(None,False,'Local\\XPADSpotifyCompanion')
+if ctypes.windll.kernel32.GetLastError()==183:
+    sys.exit(0)
+commands=queue.Queue(); updates=queue.Queue(); enabled=threading.Event(); enabled.set(); stopping=threading.Event()
+
+media_commands=queue.Queue(); spotify_active=threading.Event()
+# WH_KEYBOARD_LL: intercept only the three standard media virtual keys.
+# All other keys, including zoom, pass through unchanged.
+def keyboard_hook():
+    u=ctypes.WinDLL('user32',use_last_error=True)
+    k=ctypes.WinDLL('kernel32',use_last_error=True)
+    LRESULT=ctypes.c_ssize_t
+    PROC=ctypes.WINFUNCTYPE(LRESULT,ctypes.c_int,W.WPARAM,W.LPARAM)
+    class Key(ctypes.Structure):
+        _fields_=[('vkCode',W.DWORD),('scanCode',W.DWORD),('flags',W.DWORD),('time',W.DWORD),('extra',ctypes.c_size_t)]
+    u.SetWindowsHookExW.argtypes=[ctypes.c_int,PROC,W.HINSTANCE,W.DWORD]; u.SetWindowsHookExW.restype=W.HANDLE
+    u.CallNextHookEx.argtypes=[W.HANDLE,ctypes.c_int,W.WPARAM,W.LPARAM]; u.CallNextHookEx.restype=LRESULT
+    u.UnhookWindowsHookEx.argtypes=[W.HANDLE]; u.UnhookWindowsHookEx.restype=W.BOOL
+    u.PeekMessageW.argtypes=[ctypes.POINTER(W.MSG),W.HWND,W.UINT,W.UINT,W.UINT]; u.PeekMessageW.restype=W.BOOL
+    k.GetModuleHandleW.argtypes=[W.LPCWSTR]; k.GetModuleHandleW.restype=W.HMODULE
+    held=set(); mapping={0xB0:'next',0xB1:'previous',0xB3:'toggle'}
+    @PROC
+    def callback(code,msg,data):
+        if code==0:
+            key=ctypes.cast(data,ctypes.POINTER(Key)).contents.vkCode
+            if key in mapping:
+                if msg in (0x101,0x105) and key in held:
+                    held.discard(key); return 1
+                if msg in (0x100,0x104) and enabled.is_set() and spotify_active.is_set() and not stopping.is_set():
+                    if key not in held:
+                        held.add(key); media_commands.put(mapping[key])
+                    return 1
+        return u.CallNextHookEx(None,code,msg,data)
+    hook=u.SetWindowsHookExW(13,callback,k.GetModuleHandleW(None),0)
+    if not hook:
+        logging.error('Media key hook failed: %s',ctypes.get_last_error()); return
+    try:
+        msg=W.MSG()
+        while not stopping.is_set():
+            while u.PeekMessageW(ctypes.byref(msg),None,0,0,1):
+                u.TranslateMessage(ctypes.byref(msg)); u.DispatchMessageW(ctypes.byref(msg))
+            stopping.wait(.01)
+    finally: u.UnhookWindowsHookEx(hook)
+
+def discard_media():
+    spotify_active.clear()
+    while True:
+        try: media_commands.get_nowait()
+        except queue.Empty: break
+
+async def media_worker():
+    while not stopping.is_set():
+        try:
+            manager=await display.Manager.request_async()
+            while not stopping.is_set():
+                session=next((x for x in manager.get_sessions() if 'spotify' in x.source_app_user_model_id.lower()),None) if enabled.is_set() else None
+                if session is None: discard_media()
+                else:
+                    spotify_active.set()
+                    while enabled.is_set() and not stopping.is_set():
+                        try: cmd=media_commands.get_nowait()
+                        except queue.Empty: break
+                        try:
+                            method={'next':session.try_skip_next_async,'previous':session.try_skip_previous_async,'toggle':session.try_toggle_play_pause_async}[cmd]
+                            if not await method(): logging.warning('Spotify rejected %s',cmd)
+                        except Exception: logging.exception('Spotify media command failed')
+                await asyncio.sleep(.15)
+        except Exception:
+            discard_media(); logging.exception('Media session error'); await asyncio.sleep(1)
+    discard_media()
+
+async def worker():
+    while not stopping.is_set():
+        if not enabled.is_set():
+            updates.put('Paused — USB released'); await asyncio.sleep(.25); continue
+        h=None
+        try:
+            manager=await display.Manager.request_async(); key=None; art=None
+            while enabled.is_set() and not stopping.is_set():
+                s=next((s for s in manager.get_sessions() if 'spotify' in s.source_app_user_model_id.lower()),None)
+                if s:
+                    p=await s.try_get_media_properties_async(); k=(p.title,p.artist,p.album_title)
+                    if not p.title or int(s.get_playback_info().playback_status) in (0,1):
+                        key=None; art=None
+                        if h is not None:
+                            h.close(); h=None
+                        updates.put('Waiting for Spotify track — USB released')
+                        await asyncio.sleep(1)
+                        continue
+                    if k!=key:
+                        try: art=await display.artwork(p.thumbnail)
+                        except Exception: art=None
+                        key=k
+                    t=s.get_timeline_properties(); playing=int(s.get_playback_info().playback_status)==4
+                    pos=(t.position-t.start_time).total_seconds(); dur=(t.end_time-t.start_time).total_seconds()
+                    if playing:
+                        from datetime import datetime, timezone
+                        pos+=max(0,(datetime.now(timezone.utc)-t.last_updated_time).total_seconds())
+                    img=display.render(*k,art,min(pos,dur) if dur>0 else pos,dur,playing)
+                    status='Displaying: '+p.title
+                else:
+                    key=None; art=None
+                    if h is not None:
+                        h.close(); h=None
+                    updates.put('Waiting for Spotify — USB released')
+                    await asyncio.sleep(1)
+                    continue
+                if not enabled.is_set() or stopping.is_set(): break
+                if h is None: h=display.connect()
+                display.send(h,img,None); updates.put(status)
+                await asyncio.sleep(.05)
+        except Exception as e:
+            logging.exception('Display error'); updates.put('Connection error: '+str(e))
+        finally:
+            if h is not None:
+                try: h.close()
+                except Exception: logging.exception('USB close failed')
+        if enabled.is_set() and not stopping.is_set(): await asyncio.sleep(1)
+    updates.put('Stopped')
+
+def run_worker(): asyncio.run(worker())
+thread=threading.Thread(target=run_worker,daemon=True); thread.start()
+threading.Thread(target=keyboard_hook,daemon=True).start()
+threading.Thread(target=lambda: asyncio.run(media_worker()),daemon=True).start()
+root=tk.Tk(); root.title('XPAD Spotify'); root.geometry('460x245'); root.resizable(False,False)
+frame=ttk.Frame(root,padding=22); frame.pack(fill='both',expand=True)
+ttk.Label(frame,text='XPAD Spotify',font=('Segoe UI',22,'bold')).pack(anchor='w')
+status=tk.StringVar(value='Connecting…'); ttk.Label(frame,textvariable=status,wraplength=410).pack(anchor='w',pady=(10,14))
+buttons=ttk.Frame(frame); buttons.pack(fill='x')
+def pause(): enabled.clear(); discard_media(); status.set('Pausing — waiting for USB release…')
+def resume(): enabled.set(); status.set('Connecting…')
+def toggle_startup():
+    try:
+        startup_task.set_enabled(not startup_task.exists())
+    except Exception as e: status.set('Startup change failed: '+str(e))
+    startup.set(startup_task.exists()); tray.update_menu()
+def hide(): root.withdraw()
+def show(): root.deiconify(); root.lift()
+def quit_app():
+    enabled.clear(); discard_media(); stopping.set(); status.set('Stopping…'); root.withdraw(); tray.stop()
+    def finish():
+        if thread.is_alive(): root.after(100,finish)
+        else: root.destroy()
+    finish()
+ttk.Button(buttons,text='Pause display',command=pause).pack(side='left',padx=(0,8)); ttk.Button(buttons,text='Resume',command=resume).pack(side='left')
+startup=tk.BooleanVar(value=startup_task.exists()); ttk.Checkbutton(frame,text='Start with Windows',variable=startup,command=toggle_startup).pack(anchor='w',pady=12)
+ttk.Label(frame,text='Close this window to keep running in the system tray.').pack(anchor='w')
+root.protocol('WM_DELETE_WINDOW',hide)
+icon=Image.new('RGB',(64,64),'#101010'); d=ImageDraw.Draw(icon); d.ellipse((5,5,59,59),fill='#1ed760')
+for y in (23,32,41): d.arc((15,y-7,49,y+9),195,345,fill='#101010',width=4)
+def action(name): return lambda *args: commands.put(name)
+tray=pystray.Icon('XPADSpotify',icon,'XPAD Spotify',pystray.Menu(pystray.MenuItem('Open XPAD Spotify',action('show'),default=True),pystray.MenuItem('Pause display / release USB',action('pause')),pystray.MenuItem('Resume display',action('resume')),pystray.MenuItem('Start with Windows',action('startup'),checked=lambda item: startup_task.exists()),pystray.MenuItem('Exit',action('exit'))))
+tray.run_detached()
+def poll():
+    while not updates.empty(): status.set(updates.get())
+    while not commands.empty():
+        c=commands.get(); {'show':show,'pause':pause,'resume':resume,'startup':toggle_startup,'exit':quit_app}[c]()
+    if not stopping.is_set(): root.after(150,poll)
+if '--hidden' in sys.argv: hide()
+root.after(150,poll); root.mainloop()
