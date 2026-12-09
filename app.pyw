@@ -6,6 +6,7 @@ import pystray
 from PIL import Image, ImageDraw
 import display
 import startup as startup_task
+import raw_mute
 from ctypes import wintypes as W
 
 ROOT=Path(__file__).resolve().parent
@@ -253,6 +254,16 @@ async def worker():
 def run_worker(): asyncio.run(worker())
 thread=threading.Thread(target=run_worker,daemon=True); thread.start()
 threading.Thread(target=keyboard_hook,daemon=True).start()
+def raw_mute_press():
+    # Detection does not suppress Windows' own master mute processing.
+    if enabled.is_set() and spotify_active.is_set() and volume_target_available.is_set() and not stopping.is_set():
+        media_commands.put(('mute',None))
+def run_raw_mute():
+    try:
+        raw_mute.run(raw_mute_press,stopping)
+    except Exception:
+        logging.exception('XPAD Raw Input mute detector failed')
+threading.Thread(target=run_raw_mute,daemon=True).start()
 threading.Thread(target=lambda: asyncio.run(media_worker()),daemon=True).start()
 root=tk.Tk(); root.title('XPAD Spotify'); root.geometry('460x245'); root.resizable(False,False)
 frame=ttk.Frame(root,padding=22); frame.pack(fill='both',expand=True)
