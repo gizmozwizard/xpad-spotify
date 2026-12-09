@@ -19,7 +19,7 @@ commands=queue.Queue(); updates=queue.Queue(); enabled=threading.Event(); enable
 media_commands=queue.Queue(); spotify_active=threading.Event()
 volume_target_available=threading.Event()
 volume_feedback={'level': None, 'until': 0.0}
-# WH_KEYBOARD_LL: route transport keys to Spotify; leave volume/mute keys to Windows.
+# WH_KEYBOARD_LL: route standard transport and volume keys to Spotify.
 # Other keys pass through unchanged.
 def keyboard_hook():
     u=ctypes.WinDLL('user32',use_last_error=True)
@@ -33,11 +33,20 @@ def keyboard_hook():
     u.UnhookWindowsHookEx.argtypes=[W.HANDLE]; u.UnhookWindowsHookEx.restype=W.BOOL
     u.PeekMessageW.argtypes=[ctypes.POINTER(W.MSG),W.HWND,W.UINT,W.UINT,W.UINT]; u.PeekMessageW.restype=W.BOOL
     k.GetModuleHandleW.argtypes=[W.LPCWSTR]; k.GetModuleHandleW.restype=W.HMODULE
-    held=set(); mapping={0xB0:'next',0xB1:'previous',0xB3:'toggle'}
+    held=set(); mapping={0xB0:'next',0xB1:'previous',0xB3:'toggle'}; volume_keys={0xAF:1,0xAE:-1}
     @PROC
     def callback(code,msg,data):
         if code==0:
             key=ctypes.cast(data,ctypes.POINTER(Key)).contents.vkCode
+            if key in volume_keys:
+                active=enabled.is_set() and spotify_active.is_set() and volume_target_available.is_set() and not stopping.is_set()
+                if msg in (0x100,0x104) and active:
+                    media_commands.put(('volume',volume_keys[key]))
+                    held.add(key)
+                    return 1
+                if msg in (0x101,0x105) and key in held:
+                    held.discard(key)
+                    return 1
             if key in mapping:
                 if msg in (0x101,0x105) and key in held:
                     held.discard(key); return 1
@@ -94,6 +103,17 @@ def toggle_spotify_mute():
         until=time.monotonic()+1.8
     )
 
+def adjust_spotify_volume(direction):
+    sessions=spotify_audio_sessions()
+    if not sessions:
+        volume_target_available.clear()
+        return
+    # A knob turn adjusts Spotify's gain without changing its mute state.
+    level=max(0.0,min(1.0,float(sessions[0].GetMasterVolume())+direction*0.02))
+    for session in sessions:
+        session.SetMasterVolume(level,None)
+    volume_feedback.update(level=round(level*100),until=time.monotonic()+1.8)
+
 async def media_worker():
     # Core Audio's COM interfaces are used only on this dedicated thread.
     from comtypes import CoInitialize, CoUninitialize
@@ -128,6 +148,8 @@ async def _media_worker_loop():
                         except queue.Empty: break
                         try:
                             if isinstance(cmd,tuple):
+                                if cmd[0]=='volume':
+                                    adjust_spotify_volume(cmd[1]); continue
                                 if cmd[0]=='mute':
                                     toggle_spotify_mute(); continue
                             method={'next':session.try_skip_next_async,'previous':session.try_skip_previous_async,'toggle':session.try_toggle_play_pause_async}[cmd]
