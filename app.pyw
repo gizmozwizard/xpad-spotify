@@ -40,14 +40,18 @@ def keyboard_hook():
             key=ctypes.cast(data,ctypes.POINTER(Key)).contents.vkCode
             if key==0xAD:  # VK_VOLUME_MUTE, mapped to knob press in Bibimbap
                 active=enabled.is_set() and spotify_active.is_set() and volume_target_available.is_set() and not stopping.is_set()
-                if msg in (0x101,0x105) and key in held:
-                    held.discard(key)
-                    return 1
-                if msg in (0x100,0x104) and active:
-                    if key not in held:
-                        held.add(key)
-                        media_commands.put(('mute',None))
-                    return 1
+                if msg in (0x100,0x104):
+                    logging.info('MUTE_KEY_DOWN active=%s held=%s',active,key in held)
+                    if active:
+                        if key not in held:
+                            held.add(key)
+                            media_commands.put(('mute',None))
+                        return 1
+                if msg in (0x101,0x105):
+                    logging.info('MUTE_KEY_UP held=%s',key in held)
+                    if key in held:
+                        held.discard(key)
+                        return 1
             if key in volume_keys:
                 active=enabled.is_set() and spotify_active.is_set() and volume_target_available.is_set() and not stopping.is_set()
                 if msg in (0x100,0x104) and active:
@@ -271,7 +275,20 @@ def quit_app():
         if thread.is_alive(): root.after(100,finish)
         else: root.destroy()
     finish()
-ttk.Button(buttons,text='Pause display',command=pause).pack(side='left',padx=(0,8)); ttk.Button(buttons,text='Resume',command=resume).pack(side='left')
+def test_mute():
+    if not enabled.is_set():
+        status.set('Resume XPAD Spotify before testing mute')
+        return
+    if not spotify_active.is_set() or not volume_target_available.is_set():
+        status.set('Spotify mixer session not detected — play a song first')
+        return
+    logging.info('TEST_MUTE_BUTTON clicked')
+    media_commands.put(('mute',None))
+    status.set('Mute test sent — check Spotify and xpad.log')
+
+ttk.Button(buttons,text='Pause display',command=pause).pack(side='left',padx=(0,8))
+ttk.Button(buttons,text='Resume',command=resume).pack(side='left',padx=(0,8))
+ttk.Button(buttons,text='Test mute',command=test_mute).pack(side='left')
 startup=tk.BooleanVar(value=startup_task.exists()); ttk.Checkbutton(frame,text='Start with Windows',variable=startup,command=toggle_startup).pack(anchor='w',pady=12)
 ttk.Label(frame,text='Close this window to keep running in the system tray.').pack(anchor='w')
 root.protocol('WM_DELETE_WINDOW',hide)
