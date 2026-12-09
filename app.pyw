@@ -95,27 +95,43 @@ def spotify_audio_sessions():
             continue
     return result
 
+# Remember the previous Spotify mixer gain so knob-press mute works through
+# the same SetMasterVolume path already used successfully by knob rotation.
+spotify_mute_state={'muted':False,'previous_level':None}
+
 def toggle_spotify_mute():
     sessions=spotify_audio_sessions()
     if not sessions:
         volume_target_available.clear()
+        spotify_mute_state.update(muted=False,previous_level=None)
         return
-    # Keep Spotify's per-app mixer gain unchanged while toggling its mute state.
-    muted=not bool(sessions[0].GetMute())
-    for session in sessions:
-        session.SetMute(muted,None)
-    volume_feedback.update(
-        level=0 if muted else round(sessions[0].GetMasterVolume()*100),
-        until=time.monotonic()+1.8
-    )
+    if spotify_mute_state['muted']:
+        level=spotify_mute_state['previous_level']
+        if level is None: level=0.5
+        for session in sessions:
+            session.SetMasterVolume(level,None)
+        spotify_mute_state.update(muted=False,previous_level=None)
+        logging.info('Spotify unmuted; restored volume %.0f%%',level*100)
+    else:
+        level=float(sessions[0].GetMasterVolume())
+        for session in sessions:
+            session.SetMasterVolume(0.0,None)
+        spotify_mute_state.update(muted=True,previous_level=level)
+        logging.info('Spotify muted; saved volume %.0f%%',level*100)
+        level=0.0
+    volume_feedback.update(level=round(level*100),until=time.monotonic()+1.8)
 
 def adjust_spotify_volume(direction):
     sessions=spotify_audio_sessions()
     if not sessions:
         volume_target_available.clear()
         return
-    # Use the first Spotify process session's mixer volume as the reference.
-    level=max(0.0,min(1.0,sessions[0].GetMasterVolume()+direction*0.02))
+    # Turning the knob while muted restores sound at a new level.
+    reference=(spotify_mute_state['previous_level']
+               if spotify_mute_state['muted'] and spotify_mute_state['previous_level'] is not None
+               else sessions[0].GetMasterVolume())
+    level=max(0.0,min(1.0,reference+direction*0.02))
+    spotify_mute_state.update(muted=False,previous_level=None)
     for session in sessions:
         session.SetMasterVolume(level,None)
     volume_feedback.update(level=round(level*100),until=time.monotonic()+1.8)
