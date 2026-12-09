@@ -91,7 +91,7 @@ def adjust_spotify_volume(direction):
         volume_target_available.clear()
         return
     # Use the first Spotify process session's mixer volume as the reference.
-    level=max(0.0,min(1.0,sessions[0].GetMasterVolume()+direction*0.04))
+    level=max(0.0,min(1.0,sessions[0].GetMasterVolume()+direction*0.02))
     for session in sessions:
         session.SetMasterVolume(level,None)
     volume_feedback.update(level=round(level*100),until=time.monotonic()+1.8)
