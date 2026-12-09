@@ -1,6 +1,7 @@
 """Device-specific XPAD Consumer Mute detector (not suppressor)."""
 import ctypes
 import logging
+import time
 import sys
 from pathlib import Path
 from ctypes import wintypes as w
@@ -116,7 +117,11 @@ def window_proc(hwnd, msg, wp, lp):
                                         last_press = time.monotonic()
                                         pressed = True
                                         logging.info("XPAD_RAW_MUTE_PRESS")
-                                        if _on_press: _on_press()
+                                        if _on_press:
+                                            try:
+                                                _on_press()
+                                            except Exception:
+                                                logging.exception("XPAD_RAW_MUTE_CALLBACK_FAILED")
                                 elif report == bytes((0x04, 0x00, 0x00)):
                                     pressed = False
         return USER32.DefWindowProcW(hwnd, msg, wp, lp)
@@ -144,6 +149,7 @@ def run(on_press,stop_event):
     if not USER32.RegisterRawInputDevices(ctypes.byref(rid), 1,
                                           ctypes.sizeof(rid)):
         raise ctypes.WinError(ctypes.get_last_error())
+    logging.info("XPAD_RAW_LISTENER_READY")
     msg = w.MSG()
     while not stop_event.is_set():
         while USER32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
