@@ -258,11 +258,37 @@ def raw_mute_press():
     # Detection does not suppress Windows' own master mute processing.
     if enabled.is_set() and spotify_active.is_set() and volume_target_available.is_set() and not stopping.is_set():
         media_commands.put(('mute',None))
+raw_helper={'process':None}
 def run_raw_mute():
+    # Separate process owns Raw Input consumer-control registration.
+    # Main GUI libraries must not be able to re-register this usage.
+    import subprocess
     try:
-        raw_mute.run(raw_mute_press,stopping)
+        proc=subprocess.Popen(
+            [sys.executable,'-u',str(ROOT/'raw_mute.py')],
+            cwd=str(ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True, bufsize=1,
+            creationflags=subprocess.CREATE_NO_WINDOW
+        )
+        raw_helper['process']=proc
+        logging.info('XPAD_RAW_HELPER_STARTED pid=%s',proc.pid)
+        for line in proc.stdout:
+            message=line.strip()
+            if message=='XPAD_MUTE':
+                logging.info('XPAD_RAW_HELPER_MUTE_RECEIVED')
+                raw_mute_press()
+            elif message:
+                logging.info('XPAD_RAW_HELPER: %s',message)
+            if stopping.is_set(): break
+        logging.warning('XPAD_RAW_HELPER_EXITED code=%s',proc.poll())
     except Exception:
-        logging.exception('XPAD Raw Input mute detector failed')
+        logging.exception('XPAD Raw Input helper failed')
+    finally:
+        proc=raw_helper.get('process')
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
 threading.Thread(target=run_raw_mute,daemon=True).start()
 threading.Thread(target=lambda: asyncio.run(media_worker()),daemon=True).start()
 root=tk.Tk(); root.title('XPAD Spotify'); root.geometry('460x245'); root.resizable(False,False)
@@ -296,6 +322,9 @@ def update_from_github():
 
 def quit_app():
     enabled.clear(); discard_media(); stopping.set(); status.set('Stopping…'); root.withdraw(); tray.stop()
+    proc=raw_helper.get('process')
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
     def finish():
         if thread.is_alive(): root.after(100,finish)
         else: root.destroy()
