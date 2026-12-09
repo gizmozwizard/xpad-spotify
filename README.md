@@ -6,7 +6,7 @@ Unofficial Windows companion for the Pulsar Lab XPAD Mini (VID 3710 / PID 2507).
 
 - **LCD**: Now Playing; returns control to the device when Spotify isn't active.
 - **Three keys**: Previous, play/pause, next, routed to Spotify while it has an active Windows media session.
-- **Rotary knob**: Set the knob to Volume Up/Down in Pulsar Bibimbap. While Spotify is available *and has an active Windows audio session*, XPAD Spotify adjusts **Spotify's Windows Volume Mixer level**, not system master volume or Spotify's in-app slider. Pressing the knob toggles **Spotify-only mute** when mapped to Windows **Mute** in Bibimbap. Otherwise the knob retains normal Windows volume and mute behavior.
+- **Rotary knob**: Set the knob to Volume Up/Down in Pulsar Bibimbap. While Spotify is available *and has an active Windows audio session*, XPAD Spotify adjusts **Spotify's Windows Volume Mixer level**, not system master volume or Spotify's in-app slider. Pressing the knob toggles **Spotify-only silence/restoration** when mapped to Windows **Mute** in Bibimbap. To avoid unreliable per-session mute behavior, it sets Spotify's Windows mixer gain to 0 and remembers/restores the previous level (rather than toggling the mixer Mute flag). Otherwise the knob retains normal Windows volume and mute behavior.
 - **On-screen volume overlay**: Briefly displays the Spotify mixer volume percentage.
 - **System tray**: Closing the window keeps the application active. Right-click the tray icon to open, pause/release USB, resume, check for updates or exit.
 - **Startup**: Uses the Windows Task Scheduler task `XPAD Spotify` to launch silently at logon.
