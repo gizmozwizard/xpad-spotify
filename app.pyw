@@ -19,8 +19,8 @@ commands=queue.Queue(); updates=queue.Queue(); enabled=threading.Event(); enable
 media_commands=queue.Queue(); spotify_active=threading.Event()
 volume_target_available=threading.Event()
 volume_feedback={'level': None, 'until': 0.0}
-# WH_KEYBOARD_LL: intercept only the three standard media virtual keys.
-# All other keys, including zoom, pass through unchanged.
+# WH_KEYBOARD_LL: route standard transport and volume keys to Spotify.
+# Other keys pass through unchanged.
 def keyboard_hook():
     u=ctypes.WinDLL('user32',use_last_error=True)
     k=ctypes.WinDLL('kernel32',use_last_error=True)
@@ -38,6 +38,16 @@ def keyboard_hook():
     def callback(code,msg,data):
         if code==0:
             key=ctypes.cast(data,ctypes.POINTER(Key)).contents.vkCode
+            if key==0xAD:  # VK_VOLUME_MUTE, mapped to knob press in Bibimbap
+                active=enabled.is_set() and spotify_active.is_set() and volume_target_available.is_set() and not stopping.is_set()
+                if msg in (0x101,0x105) and key in held:
+                    held.discard(key)
+                    return 1
+                if msg in (0x100,0x104) and active:
+                    if key not in held:
+                        held.add(key)
+                        media_commands.put(('mute',None))
+                    return 1
             if key in volume_keys:
                 active=enabled.is_set() and spotify_active.is_set() and volume_target_available.is_set() and not stopping.is_set()
                 if msg in (0x100,0x104) and active:
@@ -85,6 +95,20 @@ def spotify_audio_sessions():
             continue
     return result
 
+def toggle_spotify_mute():
+    sessions=spotify_audio_sessions()
+    if not sessions:
+        volume_target_available.clear()
+        return
+    # Keep Spotify's per-app mixer gain unchanged while toggling its mute state.
+    muted=not bool(sessions[0].GetMute())
+    for session in sessions:
+        session.SetMute(muted,None)
+    volume_feedback.update(
+        level=0 if muted else round(sessions[0].GetMasterVolume()*100),
+        until=time.monotonic()+1.8
+    )
+
 def adjust_spotify_volume(direction):
     sessions=spotify_audio_sessions()
     if not sessions:
@@ -129,8 +153,11 @@ async def _media_worker_loop():
                         try: cmd=media_commands.get_nowait()
                         except queue.Empty: break
                         try:
-                            if isinstance(cmd,tuple) and cmd[0]=='volume':
-                                adjust_spotify_volume(cmd[1]); continue
+                            if isinstance(cmd,tuple):
+                                if cmd[0]=='volume':
+                                    adjust_spotify_volume(cmd[1]); continue
+                                if cmd[0]=='mute':
+                                    toggle_spotify_mute(); continue
                             method={'next':session.try_skip_next_async,'previous':session.try_skip_previous_async,'toggle':session.try_toggle_play_pause_async}[cmd]
                             if not await method(): logging.warning('Spotify rejected %s',cmd)
                         except Exception: logging.exception('Spotify media command failed')
