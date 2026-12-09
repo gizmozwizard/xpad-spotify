@@ -38,6 +38,20 @@ def keyboard_hook():
     def callback(code,msg,data):
         if code==0:
             key=ctypes.cast(data,ctypes.POINTER(Key)).contents.vkCode
+            # Some XPAD knob presses emit HID consumer Mute as WM_APPCOMMAND,
+            # which does not pass through WH_KEYBOARD_LL. A normal keyboard
+            # mapping (F12 or F13) is reliably visible to this hook instead.
+            if key in (0x7B,0x7C):  # F12 / F13: Spotify-only mute toggle
+                active=enabled.is_set() and spotify_active.is_set() and volume_target_available.is_set() and not stopping.is_set()
+                if msg in (0x101,0x105) and key in held:
+                    held.discard(key)
+                    return 1
+                if msg in (0x100,0x104) and active:
+                    if key not in held:
+                        held.add(key)
+                        logging.info('KNOB_MUTE_KEY_DOWN vk=0x%02X',key)
+                        media_commands.put(('mute',None))
+                    return 1
             if key==0xAD:  # VK_VOLUME_MUTE, mapped to knob press in Bibimbap
                 active=enabled.is_set() and spotify_active.is_set() and volume_target_available.is_set() and not stopping.is_set()
                 if msg in (0x100,0x104):
