@@ -17,6 +17,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
 
 USER32 = ctypes.WinDLL("user32", use_last_error=True)
 KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+KERNEL32.GetModuleHandleW.argtypes = [w.LPCWSTR]
+KERNEL32.GetModuleHandleW.restype = w.HMODULE
 LRESULT = ctypes.c_ssize_t
 WM_INPUT = 0x00FF
 WM_DESTROY = 0x0002
