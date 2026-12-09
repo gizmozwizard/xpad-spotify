@@ -34,7 +34,7 @@ def font(n,bold=False):
     try: return ImageFont.truetype(os.path.join(os.environ.get('WINDIR','C:/Windows'),'Fonts','segoeuib.ttf' if bold else 'segoeui.ttf'),n)
     except OSError: return ImageFont.load_default(size=n)
 
-def render(title,artist,album,art,pos,duration,playing):
+def render(title,artist,album,art,pos,duration,playing,volume_level=None):
     im=Image.new('RGB',(240,135),'#101010'); d=ImageDraw.Draw(im)
     if art: im.paste(ImageOps.fit(art.convert('RGB'),(100,100)),(7,17))
     else: d.rectangle((7,17,106,116),fill='#242424'); d.text((42,48),'♫',font=font(30),fill='#1ed760')
@@ -50,6 +50,13 @@ def render(title,artist,album,art,pos,duration,playing):
     if duration>0 and pos>0: d.rectangle((114,96,114+int(119*min(1,pos/duration)),99),fill='#1ed760')
     fmt=lambda s:f'{int(max(0,s))//60}:{int(max(0,s))%60:02d}'
     line(fmt(pos)+' / '+fmt(duration),105,10,'#aaaaaa')
+    if volume_level is not None:
+        # Briefly overlay the Spotify mixer volume on the LCD.
+        d.rectangle((104,89,239,134),fill='#1c1c1c')
+        d.text((112,91),f'Spotify {volume_level}%',font=font(12,True),fill='#ffffff')
+        d.rectangle((112,116,232,122),fill='#444444')
+        if volume_level>0:
+            d.rectangle((112,116,112+round(120*volume_level/100),122),fill='#1ed760')
     return im
 
 async def artwork(ref):
