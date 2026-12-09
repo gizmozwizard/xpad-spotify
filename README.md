@@ -6,7 +6,7 @@ Unofficial Windows companion for the Pulsar Lab XPAD Mini (VID 3710 / PID 2507).
 
 - **LCD**: Now Playing; returns control to the device when Spotify isn't active.
 - **Three keys**: Previous, play/pause, next, routed to Spotify while it has an active Windows media session.
-- **Rotary knob**: Set the knob to Volume Up/Down in Pulsar Bibimbap. While Spotify is available *and has an active Windows audio session*, XPAD Spotify adjusts **Spotify's Windows Volume Mixer level**, not system master volume or Spotify's in-app slider. Pressing the knob toggles **Spotify-only silence/restoration** when mapped to the **F12** key in Bibimbap. Some XPAD firmware sends the Windows Mute command as HID consumer input that bypasses the keyboard hook, so mapping the knob press to F12 uses a regular keyboard event instead. To avoid unreliable per-session mute behavior, it sets Spotify's Windows mixer gain to 0 and remembers/restores the previous level (rather than toggling the mixer Mute flag). Otherwise the knob retains normal Windows volume and mute behavior.
+- **Rotary knob**: Assign rotation to Volume Up/Down and press to **Mute** in Pulsar Bibimbap. While Spotify has an active Windows audio session, XPAD Spotify routes knob rotation to Spotify's Windows Volume Mixer in 2% steps. The knob press is **not intercepted by XPAD Spotify**; Windows handles it as a system-wide mute when Bibimbap delivers the event. XPAD Spotify's LCD USB connection may prevent Bibimbap from delivering knob presses while the display is active; this is a known hardware/software coexistence limitation. The **Test mute** GUI button separately toggles the actual Spotify audio-session mute state without changing volume.
 - **On-screen volume overlay**: Briefly displays the Spotify mixer volume percentage.
 - **System tray**: Closing the window keeps the application active. Right-click the tray icon to open, pause/release USB, resume, check for updates or exit.
 - **Startup**: Uses the Windows Task Scheduler task `XPAD Spotify` to launch silently at logon.
@@ -23,7 +23,7 @@ Windows 10/11, Pulsar XPAD Mini, Spotify desktop application, Python and the dep
 2. Exit any old XPAD Spotify instance from its tray icon.
 3. Double-click `Install.bat`. If Windows denies Task Scheduler registration, run `EnableStartup.bat` as administrator **using your normal Windows account**.
 4. Double-click `Launch.vbs`.
-5. Configure the keys in Bibimbap as Previous, Play/Pause and Next. Assign knob rotation to Volume Up/Down and **knob press to F12**.
+5. Configure the keys in Bibimbap as Previous, Play/Pause and Next. Assign knob rotation to Volume Up/Down and **knob press to Mute**.
 
 ## Updates from GitHub
 
@@ -45,7 +45,7 @@ Change `$dir` if you installed it elsewhere. This is a **one-time bootstrap**; s
 
 ## Troubleshooting
 
-- **Volume still changes Windows master volume:** Check that Bibimbap assigns the knob standard media Volume Up/Down events, that Spotify is producing audio on your PC, and that pycaw installed correctly. The hook passes volume and mute through if it cannot find Spotify's audio session. To use knob-press mute, select **F12** as the knob press in Bibimbap. The application intercepts F12 while Spotify is active; otherwise F12 behaves normally.
+- **Volume still changes Windows master volume:** Check that Bibimbap assigns the knob standard media Volume Up/Down events, that Spotify is producing audio on your PC, and that pycaw installed correctly. The hook passes volume and mute through if it cannot find Spotify's audio session. For system-wide mute, select **Mute** as the knob press in Bibimbap. The application leaves this key to Windows; if the knob press stops working while the LCD is active, this is the known USB/Bibimbap interaction and is not fixed by keyboard remapping.
 - **No tray icon:** Check `xpad.log` and Task Scheduler's last result.
 - **Bibimbap can't connect:** Use **Pause display / release USB** from the tray, then open Bibimbap.
 - **Update fails:** Read `update.log`. Existing project files are left untouched when dependency installation fails.
