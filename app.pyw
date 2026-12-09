@@ -19,6 +19,7 @@ commands=queue.Queue(); updates=queue.Queue(); enabled=threading.Event(); enable
 media_commands=queue.Queue(); spotify_active=threading.Event()
 volume_target_available=threading.Event()
 volume_feedback={'level': None, 'until': 0.0}
+lcd_release_between_frames=threading.Event()  # optional USB coexistence diagnostic
 # Detect F12 from either the keyboard hook or Windows key-state polling.
 # The debounce prevents the same physical press from toggling mute twice.
 f12_lock=threading.Lock()
@@ -256,7 +257,13 @@ async def worker():
                 if not enabled.is_set() or stopping.is_set(): break
                 if h is None: h=display.connect()
                 display.send(h,img,None); updates.put(status)
-                await asyncio.sleep(.05)
+                if lcd_release_between_frames.is_set():
+                    # Close the vendor LCD handle after each frame, while
+                    # allowing the device's consumer-control interface time to run.
+                    h.close(); h=None
+                    await asyncio.sleep(.8)
+                else:
+                    await asyncio.sleep(.05)
         except Exception as e:
             logging.exception('Display error'); updates.put('Connection error: '+str(e))
         finally:
@@ -271,7 +278,7 @@ thread=threading.Thread(target=run_worker,daemon=True); thread.start()
 threading.Thread(target=keyboard_hook,daemon=True).start()
 threading.Thread(target=poll_f12,daemon=True).start()
 threading.Thread(target=lambda: asyncio.run(media_worker()),daemon=True).start()
-root=tk.Tk(); root.title('XPAD Spotify'); root.geometry('460x245'); root.resizable(False,False)
+root=tk.Tk(); root.title('XPAD Spotify'); root.geometry('460x285'); root.resizable(False,False)
 frame=ttk.Frame(root,padding=22); frame.pack(fill='both',expand=True)
 ttk.Label(frame,text='XPAD Spotify',font=('Segoe UI',22,'bold')).pack(anchor='w')
 status=tk.StringVar(value='Connecting…'); ttk.Label(frame,textvariable=status,wraplength=410).pack(anchor='w',pady=(10,14))
@@ -321,6 +328,16 @@ ttk.Button(buttons,text='Pause display',command=pause).pack(side='left',padx=(0,
 ttk.Button(buttons,text='Resume',command=resume).pack(side='left',padx=(0,8))
 ttk.Button(buttons,text='Test mute',command=test_mute).pack(side='left')
 startup=tk.BooleanVar(value=startup_task.exists()); ttk.Checkbutton(frame,text='Start with Windows',variable=startup,command=toggle_startup).pack(anchor='w',pady=12)
+def set_lcd_release():
+    if lcd_release_var.get():
+        lcd_release_between_frames.set()
+        logging.info('LCD_YIELD_MODE_ENABLED (USB closed between frames)')
+    else:
+        lcd_release_between_frames.clear()
+        logging.info('LCD_YIELD_MODE_DISABLED')
+lcd_release_var=tk.BooleanVar(value=False)
+ttk.Checkbutton(frame,text='Test: release LCD USB between frames (slower refresh)',
+                variable=lcd_release_var,command=set_lcd_release).pack(anchor='w',pady=(0,8))
 ttk.Label(frame,text='Close this window to keep running in the system tray.').pack(anchor='w')
 root.protocol('WM_DELETE_WINDOW',hide)
 icon=Image.new('RGB',(64,64),'#101010'); d=ImageDraw.Draw(icon); d.ellipse((5,5,59,59),fill='#1ed760')
