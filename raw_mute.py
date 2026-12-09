@@ -163,3 +163,21 @@ def run(on_press,stop_event):
             break
         USER32.TranslateMessage(ctypes.byref(msg))
         USER32.DispatchMessageW(ctypes.byref(msg))
+
+if __name__ == "__main__":
+    # Dedicated process avoids other app libraries stealing Raw Input registrations.
+    from pathlib import Path
+    import sys
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(message)s",
+        handlers=[logging.FileHandler(Path(__file__).with_name("xpad_raw_input.log"), encoding="utf-8")]
+    )
+    def send_press():
+        print("XPAD_MUTE", flush=True)
+    try:
+        print("XPAD_HELPER_START", flush=True)
+        run(send_press,threading.Event())
+    except Exception:
+        logging.exception("XPAD_RAW_HELPER_FATAL")
+        print("XPAD_HELPER_ERROR", flush=True)
+        sys.exit(1)
