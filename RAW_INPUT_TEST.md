@@ -1,23 +1,25 @@
-# Experimental XPAD multimedia mute detection
+# Experimental: XPAD Mini knob mute via Raw Input
 
-This is an **instrumentation-only** branch. It does not change the working XPAD Spotify app, system volume, firmware, startup task, or Bibimbap mapping.
+The XPAD hardware capture confirmed:
 
-Windows can report XPAD consumer-control events using the Raw Input API, even when a normal keyboard hook never sees VK_VOLUME_MUTE. The raw report layout must be identified on the real hardware before safely implementing press/release detection.
+- Consumer-control interface: `VID_3710&PID_2507&MI_01&COL05`
+- Press: `04 e2 00` (HID report ID 04; Consumer Mute usage 0x00E2)
+- Release: `04 00 00`
 
-## Collect the hardware report
+This branch integrates a **device-specific Raw Input detector** with the existing Spotify mixer mute toggle. It also keeps F12/F13 and standard keyboard interception.
 
-1. In Bibimbap, map the XPAD knob press to **Mute** and apply the settings.
-2. Exit Bibimbap, leaving the XPAD Spotify app running or closed.
-3. Download the experimental branch (GitHub Code → Download ZIP) into a separate folder.
-4. Open PowerShell in that folder and run:
-   `python raw_input_probe.py`
-5. Press the XPAD knob **three separate times**, with about one second between presses.
-6. Press Ctrl+C and inspect `xpad_raw_input.log`.
+**Limitation:** Raw Input detects events but does not suppress Windows' normal system mute response. Pressing the knob could therefore mute both Spotify and Windows. The purpose of this test is to confirm press detection, not yet prove Spotify-only muting.
 
-Look for entries starting with `XPAD RAW report=`. Include the hexadecimal report bytes in feedback. **Remove the full source device path**, as it can include a unique device identifier.
+## How to test without touching the working installation
 
-If there are no reports, the particular knob command may be delivered via another HID collection, and the capture program needs to be adjusted.
+1. Keep knob press mapped to **Mute** in Bibimbap.
+2. Right-click the currently running XPAD Spotify tray icon and select **Exit**.
+3. Download this **experimental branch** using Code → Download ZIP, then extract it into a separate folder.
+4. In PowerShell inside that experimental folder run `python -m pip install -r requirements.txt` (if dependencies are missing) followed by `python app.pyw`.
+5. Play Spotify and press the XPAD knob **once**.
+6. Check both Spotify and Windows system mute states. Also inspect `xpad.log` for `XPAD_RAW_MUTE_PRESS` and `Spotify muted`.
+7. Exit the experimental tray app, then start your original installation with its normal launcher.
 
-## Important limitation
+**Do not select Update from GitHub while testing this branch**: that downloads the default `main` branch. Do not run `Install.bat` or toggle startup in the experimental copy.
 
-Raw Input is a **monitoring** mechanism, not a device-specific suppression mechanism. Detecting Mute through Raw Input may still let Windows toggle the master audio mute. We will only route it to Spotify-only mute once the actual report and whether Windows also processes the original command have been tested. The reliable existing F12/F13 workaround remains on the main branch.
+The experiment has not yet been hardware-tested. It does not flash firmware or overwrite onboard mappings.
