@@ -19,6 +19,35 @@ commands=queue.Queue(); updates=queue.Queue(); enabled=threading.Event(); enable
 media_commands=queue.Queue(); spotify_active=threading.Event()
 volume_target_available=threading.Event()
 volume_feedback={'level': None, 'until': 0.0}
+# Detect F24 from either the keyboard hook or Windows key-state polling.
+# The debounce prevents the same physical press from toggling mute twice.
+f24_lock=threading.Lock()
+f24_last_press=0.0
+def handle_f24_press(source):
+    global f24_last_press
+    active=(enabled.is_set() and spotify_active.is_set()
+            and volume_target_available.is_set() and not stopping.is_set())
+    with f24_lock:
+        now=time.monotonic()
+        if now-f24_last_press<0.30:
+            return
+        f24_last_press=now
+    logging.info('F24_DETECTED source=%s active=%s',source,active)
+    if active:
+        media_commands.put(('mute',None))
+
+def poll_f24():
+    user32=ctypes.WinDLL('user32',use_last_error=True)
+    user32.GetAsyncKeyState.argtypes=[ctypes.c_int]
+    user32.GetAsyncKeyState.restype=ctypes.c_short
+    previous=False
+    logging.info('F24_POLLING_READY')
+    while not stopping.is_set():
+        down=bool(user32.GetAsyncKeyState(0x87) & 0x8000)
+        if down and not previous:
+            handle_f24_press('poll')
+        previous=down
+        stopping.wait(0.005)
 # WH_KEYBOARD_LL: route standard transport and volume keys to Spotify.
 # Other keys pass through unchanged.
 def keyboard_hook():
@@ -41,16 +70,16 @@ def keyboard_hook():
             # XPAD knob press maps to F24 (VK_F24 = 0x87) in Bibimbap.
             # This bypasses consumer-control Mute events and leaves F12/F13 untouched.
             if key == 0x87:  # F24: Spotify-only mute toggle
-                active=enabled.is_set() and spotify_active.is_set() and volume_target_available.is_set() and not stopping.is_set()
-                if msg in (0x101,0x105) and key in held:
+                active=(enabled.is_set() and spotify_active.is_set()
+                        and volume_target_available.is_set() and not stopping.is_set())
+                if msg in (0x101,0x105):
                     held.discard(key)
-                    return 1
-                if msg in (0x100,0x104) and active:
+                    if active: return 1
+                if msg in (0x100,0x104):
                     if key not in held:
                         held.add(key)
-                        logging.info('KNOB_MUTE_KEY_DOWN vk=0x%02X',key)
-                        media_commands.put(('mute',None))
-                    return 1
+                        handle_f24_press('hook')
+                    if active: return 1
             if key==0xAD:  # VK_VOLUME_MUTE, mapped to knob press in Bibimbap
                 active=enabled.is_set() and spotify_active.is_set() and volume_target_available.is_set() and not stopping.is_set()
                 if msg in (0x100,0x104):
@@ -240,6 +269,7 @@ async def worker():
 def run_worker(): asyncio.run(worker())
 thread=threading.Thread(target=run_worker,daemon=True); thread.start()
 threading.Thread(target=keyboard_hook,daemon=True).start()
+threading.Thread(target=poll_f24,daemon=True).start()
 threading.Thread(target=lambda: asyncio.run(media_worker()),daemon=True).start()
 root=tk.Tk(); root.title('XPAD Spotify'); root.geometry('460x245'); root.resizable(False,False)
 frame=ttk.Frame(root,padding=22); frame.pack(fill='both',expand=True)
