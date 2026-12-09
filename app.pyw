@@ -1,4 +1,4 @@
-import asyncio, threading, queue, sys, os, logging, ctypes, subprocess
+import asyncio, threading, queue, sys, os, logging, ctypes, subprocess, time
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
@@ -17,6 +17,8 @@ if ctypes.windll.kernel32.GetLastError()==183:
 commands=queue.Queue(); updates=queue.Queue(); enabled=threading.Event(); enabled.set(); stopping=threading.Event()
 
 media_commands=queue.Queue(); spotify_active=threading.Event()
+volume_target_available=threading.Event()
+volume_feedback={'level': None, 'until': 0.0}
 # WH_KEYBOARD_LL: intercept only the three standard media virtual keys.
 # All other keys, including zoom, pass through unchanged.
 def keyboard_hook():
@@ -31,11 +33,20 @@ def keyboard_hook():
     u.UnhookWindowsHookEx.argtypes=[W.HANDLE]; u.UnhookWindowsHookEx.restype=W.BOOL
     u.PeekMessageW.argtypes=[ctypes.POINTER(W.MSG),W.HWND,W.UINT,W.UINT,W.UINT]; u.PeekMessageW.restype=W.BOOL
     k.GetModuleHandleW.argtypes=[W.LPCWSTR]; k.GetModuleHandleW.restype=W.HMODULE
-    held=set(); mapping={0xB0:'next',0xB1:'previous',0xB3:'toggle'}
+    held=set(); mapping={0xB0:'next',0xB1:'previous',0xB3:'toggle'}; volume_keys={0xAF:1,0xAE:-1}
     @PROC
     def callback(code,msg,data):
         if code==0:
             key=ctypes.cast(data,ctypes.POINTER(Key)).contents.vkCode
+            if key in volume_keys:
+                active=enabled.is_set() and spotify_active.is_set() and volume_target_available.is_set() and not stopping.is_set()
+                if msg in (0x100,0x104) and active:
+                    media_commands.put(('volume',volume_keys[key]))
+                    held.add(key)
+                    return 1
+                if msg in (0x101,0x105) and key in held:
+                    held.discard(key)
+                    return 1
             if key in mapping:
                 if msg in (0x101,0x105) and key in held:
                     held.discard(key); return 1
@@ -57,11 +68,47 @@ def keyboard_hook():
 
 def discard_media():
     spotify_active.clear()
+    volume_target_available.clear()
     while True:
         try: media_commands.get_nowait()
         except queue.Empty: break
 
+def spotify_audio_sessions():
+    """Return only Windows mixer sessions belonging to Spotify.exe."""
+    from pycaw.pycaw import AudioUtilities
+    result=[]
+    for audio in AudioUtilities.GetAllSessions():
+        try:
+            if audio.Process and audio.Process.name().lower() == 'spotify.exe':
+                result.append(audio.SimpleAudioVolume)
+        except Exception:
+            continue
+    return result
+
+def adjust_spotify_volume(direction):
+    sessions=spotify_audio_sessions()
+    if not sessions:
+        volume_target_available.clear()
+        return
+    # Use the first Spotify process session's mixer volume as the reference.
+    level=max(0.0,min(1.0,sessions[0].GetMasterVolume()+direction*0.04))
+    for session in sessions:
+        session.SetMasterVolume(level,None)
+    volume_feedback.update(level=round(level*100),until=time.monotonic()+1.8)
+
 async def media_worker():
+    # Core Audio's COM interfaces are used only on this dedicated thread.
+    from comtypes import CoInitialize, CoUninitialize
+    CoInitialize()
+    last_probe=0.0
+    try:
+        await _media_worker_loop()
+    finally:
+        volume_target_available.clear()
+        CoUninitialize()
+
+async def _media_worker_loop():
+    last_probe=0.0
     while not stopping.is_set():
         try:
             manager=await display.Manager.request_async()
@@ -70,10 +117,20 @@ async def media_worker():
                 if session is None: discard_media()
                 else:
                     spotify_active.set()
+                    if time.monotonic()-last_probe>=0.8:
+                        try:
+                            if spotify_audio_sessions(): volume_target_available.set()
+                            else: volume_target_available.clear()
+                        except Exception:
+                            volume_target_available.clear()
+                            logging.exception('Volume mixer probe failed')
+                        last_probe=time.monotonic()
                     while enabled.is_set() and not stopping.is_set():
                         try: cmd=media_commands.get_nowait()
                         except queue.Empty: break
                         try:
+                            if isinstance(cmd,tuple) and cmd[0]=='volume':
+                                adjust_spotify_volume(cmd[1]); continue
                             method={'next':session.try_skip_next_async,'previous':session.try_skip_previous_async,'toggle':session.try_toggle_play_pause_async}[cmd]
                             if not await method(): logging.warning('Spotify rejected %s',cmd)
                         except Exception: logging.exception('Spotify media command failed')
@@ -109,7 +166,8 @@ async def worker():
                     if playing:
                         from datetime import datetime, timezone
                         pos+=max(0,(datetime.now(timezone.utc)-t.last_updated_time).total_seconds())
-                    img=display.render(*k,art,min(pos,dur) if dur>0 else pos,dur,playing)
+                    level=volume_feedback['level'] if time.monotonic()<volume_feedback['until'] else None
+                    img=display.render(*k,art,min(pos,dur) if dur>0 else pos,dur,playing,volume_level=level)
                     status='Displaying: '+p.title
                 else:
                     key=None; art=None
@@ -149,6 +207,21 @@ def toggle_startup():
     startup.set(startup_task.exists()); tray.update_menu()
 def hide(): root.withdraw()
 def show(): root.deiconify(); root.lift()
+def update_from_github():
+    script=ROOT/'Update.ps1'
+    if not script.exists():
+        status.set('Updater missing. Download the latest GitHub release once.')
+        return
+    try:
+        subprocess.Popen(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass',
+                          '-File',str(script),'-InstallDir',str(ROOT),
+                          '-ParentPID',str(os.getpid())],
+                         cwd=str(ROOT),creationflags=subprocess.CREATE_NO_WINDOW)
+        quit_app()
+    except Exception as e:
+        logging.exception('Could not launch updater')
+        status.set('Update failed to start: '+str(e))
+
 def quit_app():
     enabled.clear(); discard_media(); stopping.set(); status.set('Stopping…'); root.withdraw(); tray.stop()
     def finish():
@@ -162,12 +235,12 @@ root.protocol('WM_DELETE_WINDOW',hide)
 icon=Image.new('RGB',(64,64),'#101010'); d=ImageDraw.Draw(icon); d.ellipse((5,5,59,59),fill='#1ed760')
 for y in (23,32,41): d.arc((15,y-7,49,y+9),195,345,fill='#101010',width=4)
 def action(name): return lambda *args: commands.put(name)
-tray=pystray.Icon('XPADSpotify',icon,'XPAD Spotify',pystray.Menu(pystray.MenuItem('Open XPAD Spotify',action('show'),default=True),pystray.MenuItem('Pause display / release USB',action('pause')),pystray.MenuItem('Resume display',action('resume')),pystray.MenuItem('Start with Windows',action('startup'),checked=lambda item: startup_task.exists()),pystray.MenuItem('Exit',action('exit'))))
+tray=pystray.Icon('XPADSpotify',icon,'XPAD Spotify',pystray.Menu(pystray.MenuItem('Open XPAD Spotify',action('show'),default=True),pystray.MenuItem('Pause display / release USB',action('pause')),pystray.MenuItem('Resume display',action('resume')),pystray.MenuItem('Start with Windows',action('startup'),checked=lambda item: startup_task.exists()),pystray.MenuItem('Update from GitHub',action('update')),pystray.MenuItem('Exit',action('exit'))))
 tray.run_detached()
 def poll():
     while not updates.empty(): status.set(updates.get())
     while not commands.empty():
-        c=commands.get(); {'show':show,'pause':pause,'resume':resume,'startup':toggle_startup,'exit':quit_app}[c]()
+        c=commands.get(); {'show':show,'pause':pause,'resume':resume,'startup':toggle_startup,'update':update_from_github,'exit':quit_app}[c]()
     if not stopping.is_set(): root.after(150,poll)
 if '--hidden' in sys.argv: hide()
 root.after(150,poll); root.mainloop()
