@@ -38,10 +38,9 @@ def keyboard_hook():
     def callback(code,msg,data):
         if code==0:
             key=ctypes.cast(data,ctypes.POINTER(Key)).contents.vkCode
-            # Some XPAD knob presses emit HID consumer Mute as WM_APPCOMMAND,
-            # which does not pass through WH_KEYBOARD_LL. A normal keyboard
-            # mapping (F12 or F13) is reliably visible to this hook instead.
-            if key in (0x7B,0x7C):  # F12 / F13: Spotify-only mute toggle
+            # XPAD knob press maps to F24 (VK_F24 = 0x87) in Bibimbap.
+            # This bypasses consumer-control Mute events and leaves F12/F13 untouched.
+            if key == 0x87:  # F24: Spotify-only mute toggle
                 active=enabled.is_set() and spotify_active.is_set() and volume_target_available.is_set() and not stopping.is_set()
                 if msg in (0x101,0x105) and key in held:
                     held.discard(key)
