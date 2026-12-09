@@ -2,6 +2,7 @@
 import ctypes
 import logging
 import time
+import threading
 from ctypes import wintypes as w
 
 # Do not configure the root logger at import time: the main application
@@ -13,6 +14,7 @@ KERNEL32.GetModuleHandleW.restype = w.HMODULE
 LRESULT = ctypes.c_ssize_t
 WM_INPUT = 0x00FF
 WM_DESTROY = 0x0002
+WM_CLOSE = 0x0010
 RID_INPUT = 0x10000003
 RIDI_DEVICENAME = 0x20000007
 RIDEV_INPUTSINK = 0x00000100
@@ -51,8 +53,10 @@ USER32.GetRawInputData.restype = w.UINT
 USER32.GetRawInputDeviceInfoW.argtypes = [w.HANDLE, w.UINT, w.LPVOID,
                                          ctypes.POINTER(w.UINT)]
 USER32.GetRawInputDeviceInfoW.restype = w.UINT
-USER32.PeekMessageW.argtypes = [ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT]
-USER32.PeekMessageW.restype = w.BOOL
+USER32.GetMessageW.argtypes = [ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT]
+USER32.GetMessageW.restype = ctypes.c_int
+USER32.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+USER32.PostMessageW.restype = w.BOOL
 USER32.DestroyWindow.argtypes = [w.HWND]
 USER32.DestroyWindow.restype = w.BOOL
 
@@ -105,7 +109,7 @@ def window_proc(hwnd, msg, wp, lp):
                                 report = buffer.raw[start+i*report_size:start+(i+1)*report_size]
                                 if len(report) != report_size:
                                     continue
-        
+                                logging.info("XPAD_RAW_REPORT %s", report.hex(" "))
                                 global pressed, last_press
                                 if report == bytes((0x04, 0xE2, 0x00)):
                                     if not pressed and time.monotonic()-last_press >= 0.20:
@@ -145,10 +149,17 @@ def run(on_press,stop_event):
                                           ctypes.sizeof(rid)):
         raise ctypes.WinError(ctypes.get_last_error())
     logging.info("XPAD_RAW_LISTENER_READY")
+    def request_shutdown():
+        stop_event.wait()
+        USER32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+    threading.Thread(target=request_shutdown, daemon=True).start()
     msg = w.MSG()
-    while not stop_event.is_set():
-        while USER32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
-            USER32.TranslateMessage(ctypes.byref(msg))
-            USER32.DispatchMessageW(ctypes.byref(msg))
-        stop_event.wait(0.01)
-    USER32.DestroyWindow(hwnd)
+    # Match the blocking message loop used in the successful standalone probe.
+    while True:
+        outcome = USER32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+        if outcome <= 0:
+            if outcome == -1:
+                logging.error("XPAD_RAW_GETMESSAGE_FAILED error=%s", ctypes.get_last_error())
+            break
+        USER32.TranslateMessage(ctypes.byref(msg))
+        USER32.DispatchMessageW(ctypes.byref(msg))
