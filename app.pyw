@@ -1,4 +1,4 @@
-import asyncio, threading, queue, sys, os, logging, ctypes, subprocess, time
+import asyncio, threading, queue, sys, os, logging, ctypes, subprocess, time, json
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
@@ -19,6 +19,15 @@ commands=queue.Queue(); updates=queue.Queue(); enabled=threading.Event(); enable
 media_commands=queue.Queue(); spotify_active=threading.Event()
 volume_target_available=threading.Event()
 volume_feedback={'level': None, 'until': 0.0}
+SETTINGS_PATH=ROOT/'settings.json'
+def load_idle_minutes():
+    try:
+        value=int(json.loads(SETTINGS_PATH.read_text(encoding='utf-8')).get('idle_timeout_minutes',5))
+        return max(0,min(120,value))
+    except (OSError,ValueError,TypeError):
+        return 5
+idle_timeout={'minutes':load_idle_minutes()}  # zero disables LCD idle blanking
+
 # WH_KEYBOARD_LL: route standard transport and volume keys to Spotify.
 # Other keys pass through unchanged.
 def keyboard_hook():
@@ -161,48 +170,83 @@ async def _media_worker_loop():
     discard_media()
 
 async def worker():
+    black_frame=Image.new('RGB',(240,135),'black')
+    idle_since=time.monotonic()
+    blanked=False
     while not stopping.is_set():
         if not enabled.is_set():
-            updates.put('Paused — USB released'); await asyncio.sleep(.25); continue
+            idle_since=time.monotonic()
+            blanked=False
+            updates.put('Paused — USB released')
+            await asyncio.sleep(.25)
+            continue
         h=None
         try:
             manager=await display.Manager.request_async(); key=None; art=None
             while enabled.is_set() and not stopping.is_set():
                 s=next((s for s in manager.get_sessions() if 'spotify' in s.source_app_user_model_id.lower()),None)
-                if s:
-                    p=await s.try_get_media_properties_async(); k=(p.title,p.artist,p.album_title)
-                    if not p.title or int(s.get_playback_info().playback_status) in (0,1):
-                        key=None; art=None
-                        if h is not None:
-                            h.close(); h=None
-                        updates.put('Waiting for Spotify track — USB released')
-                        await asyncio.sleep(1)
-                        continue
-                    if k!=key:
-                        try: art=await display.artwork(p.thumbnail)
-                        except Exception: art=None
-                        key=k
-                    t=s.get_timeline_properties(); playing=int(s.get_playback_info().playback_status)==4
-                    pos=(t.position-t.start_time).total_seconds(); dur=(t.end_time-t.start_time).total_seconds()
-                    if playing:
-                        from datetime import datetime, timezone
-                        pos+=max(0,(datetime.now(timezone.utc)-t.last_updated_time).total_seconds())
-                    level=volume_feedback['level'] if time.monotonic()<volume_feedback['until'] else None
-                    img=display.render(*k,art,min(pos,dur) if dur>0 else pos,dur,playing,volume_level=level)
-                    status='Displaying: '+p.title
-                else:
+                if s is None:
+                    # Preserve the existing automatic USB handoff when Spotify closes.
+                    idle_since=time.monotonic()
+                    blanked=False
                     key=None; art=None
                     if h is not None:
                         h.close(); h=None
                     updates.put('Waiting for Spotify — USB released')
                     await asyncio.sleep(1)
                     continue
+
+                p=await s.try_get_media_properties_async()
+                playback_status=int(s.get_playback_info().playback_status)
+                playing=bool(p.title) and playback_status==4
+                now=time.monotonic()
+                if playing:
+                    idle_since=now
+                    blanked=False
+                else:
+                    minutes=idle_timeout['minutes']
+                    if minutes and now-idle_since>=minutes*60:
+                        if not blanked:
+                            if h is None: h=display.connect()
+                            display.send(h,black_frame,None)
+                            blanked=True
+                            logging.info('LCD_IDLE_BLANK after %s minute(s)',minutes)
+                        updates.put('LCD blanked after inactivity — resumes with Spotify')
+                        await asyncio.sleep(.5)
+                        continue
+                    if blanked:
+                        # Timeout was disabled or increased after blanking.
+                        blanked=False
+
+                if not p.title or playback_status in (0,1):
+                    key=None; art=None
+                    if h is not None:
+                        h.close(); h=None
+                    updates.put('Waiting for Spotify track — USB released')
+                    await asyncio.sleep(1)
+                    continue
+
+                k=(p.title,p.artist,p.album_title)
+                if k!=key:
+                    try: art=await display.artwork(p.thumbnail)
+                    except Exception: art=None
+                    key=k
+                t=s.get_timeline_properties()
+                pos=(t.position-t.start_time).total_seconds()
+                dur=(t.end_time-t.start_time).total_seconds()
+                if playing:
+                    from datetime import datetime, timezone
+                    pos+=max(0,(datetime.now(timezone.utc)-t.last_updated_time).total_seconds())
+                level=volume_feedback['level'] if time.monotonic()<volume_feedback['until'] else None
+                img=display.render(*k,art,min(pos,dur) if dur>0 else pos,dur,playing,volume_level=level)
                 if not enabled.is_set() or stopping.is_set(): break
                 if h is None: h=display.connect()
-                display.send(h,img,None); updates.put(status)
+                display.send(h,img,None)
+                updates.put('Displaying: '+p.title)
                 await asyncio.sleep(.05)
         except Exception as e:
-            logging.exception('Display error'); updates.put('Connection error: '+str(e))
+            logging.exception('Display error')
+            updates.put('Connection error: '+str(e))
         finally:
             if h is not None:
                 try: h.close()
@@ -214,7 +258,7 @@ def run_worker(): asyncio.run(worker())
 thread=threading.Thread(target=run_worker,daemon=True); thread.start()
 threading.Thread(target=keyboard_hook,daemon=True).start()
 threading.Thread(target=lambda: asyncio.run(media_worker()),daemon=True).start()
-root=tk.Tk(); root.title('XPAD Spotify'); root.geometry('460x245'); root.resizable(False,False)
+root=tk.Tk(); root.title('XPAD Spotify'); root.geometry('460x305'); root.resizable(False,False)
 frame=ttk.Frame(root,padding=22); frame.pack(fill='both',expand=True)
 ttk.Label(frame,text='XPAD Spotify',font=('Segoe UI',22,'bold')).pack(anchor='w')
 status=tk.StringVar(value='Connecting…'); ttk.Label(frame,textvariable=status,wraplength=410).pack(anchor='w',pady=(10,14))
@@ -264,6 +308,24 @@ ttk.Button(buttons,text='Pause display',command=pause).pack(side='left',padx=(0,
 ttk.Button(buttons,text='Resume',command=resume).pack(side='left',padx=(0,8))
 ttk.Button(buttons,text='Test mute',command=test_mute).pack(side='left')
 startup=tk.BooleanVar(value=startup_task.exists()); ttk.Checkbutton(frame,text='Start with Windows',variable=startup,command=toggle_startup).pack(anchor='w',pady=12)
+timeout_row=ttk.Frame(frame); timeout_row.pack(fill='x',pady=(0,10))
+ttk.Label(timeout_row,text='Screen off after no music (minutes):').pack(side='left')
+timeout_var=tk.StringVar(value=str(idle_timeout['minutes']))
+timeout_spin=ttk.Spinbox(timeout_row,from_=0,to=120,increment=1,textvariable=timeout_var,width=6)
+timeout_spin.pack(side='left',padx=(8,5))
+def save_timeout():
+    try:
+        value=int(timeout_var.get())
+        if not 0<=value<=120: raise ValueError()
+        SETTINGS_PATH.write_text(json.dumps({'idle_timeout_minutes':value},indent=2)+'\\n',encoding='utf-8')
+        idle_timeout['minutes']=value
+        status.set('Screen timeout saved: '+('Never' if value==0 else f'{value} minute(s)'))
+        logging.info('LCD_IDLE_TIMEOUT_CHANGED minutes=%s',value)
+    except (ValueError,OSError) as e:
+        status.set('Enter 0–120 minutes (0 = never); '+str(e))
+        timeout_var.set(str(idle_timeout['minutes']))
+ttk.Button(timeout_row,text='Save',command=save_timeout).pack(side='left')
+ttk.Label(frame,text='0 = never turn off the LCD while Spotify is open.').pack(anchor='w')
 ttk.Label(frame,text='Close this window to keep running in the system tray.').pack(anchor='w')
 root.protocol('WM_DELETE_WINDOW',hide)
 icon=Image.new('RGB',(64,64),'#101010'); d=ImageDraw.Draw(icon); d.ellipse((5,5,59,59),fill='#1ed760')
