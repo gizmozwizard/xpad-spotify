@@ -317,7 +317,7 @@ def save_timeout():
     try:
         value=int(timeout_var.get())
         if not 0<=value<=120: raise ValueError()
-        SETTINGS_PATH.write_text(json.dumps({'idle_timeout_minutes':value},indent=2)+'\\n',encoding='utf-8')
+        SETTINGS_PATH.write_text(json.dumps({'idle_timeout_minutes':value},indent=2)+chr(10),encoding='utf-8')
         idle_timeout['minutes']=value
         status.set('Screen timeout saved: '+('Never' if value==0 else f'{value} minute(s)'))
         logging.info('LCD_IDLE_TIMEOUT_CHANGED minutes=%s',value)
