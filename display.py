@@ -30,16 +30,40 @@ def send(h,img,old=None):
                 if not h.read(1024): break
     return raw
 
-def font(n,bold=False):
-    try: return ImageFont.truetype(os.path.join(os.environ.get('WINDIR','C:/Windows'),'Fonts','segoeuib.ttf' if bold else 'segoeui.ttf'),n)
-    except OSError: return ImageFont.load_default(size=n)
+def font(n,bold=False,text=''):
+    """Use a CJK-capable Windows font for Japanese and other CJK metadata."""
+    needs_cjk=any(
+        ('\\u3000' <= ch <= '\\u30ff') or
+        ('\\u3400' <= ch <= '\\u9fff') or
+        ('\\uf900' <= ch <= '\\ufaff') or
+        ('\\uac00' <= ch <= '\\ud7af')
+        for ch in text
+    )
+    folder=os.path.join(os.environ.get('WINDIR','C:/Windows'),'Fonts')
+    if needs_cjk:
+        candidates=('YuGothB.ttc','YuGothR.ttc','meiryob.ttc','meiryo.ttc','msgothic.ttc') if bold else (
+            'YuGothR.ttc','meiryo.ttc','msgothic.ttc')
+    else:
+        candidates=('segoeuib.ttf','segoeui.ttf') if bold else ('segoeui.ttf',)
+    for name in candidates:
+        try:
+            return ImageFont.truetype(os.path.join(folder,name),n)
+        except OSError:
+            continue
+    # Try a CJK font even when an unusual Windows installation lacks Segoe.
+    for name in ('meiryo.ttc','msgothic.ttc','segoeui.ttf'):
+        try:
+            return ImageFont.truetype(os.path.join(folder,name),n)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=n)
 
 def render(title,artist,album,art,pos,duration,playing,volume_level=None):
     im=Image.new('RGB',(240,135),'#101010'); d=ImageDraw.Draw(im)
     if art: im.paste(ImageOps.fit(art.convert('RGB'),(100,100)),(7,17))
     else: d.rectangle((7,17,106,116),fill='#242424'); d.text((42,48),'♫',font=font(30),fill='#1ed760')
     def line(s,y,n,color,bold=False):
-        f=font(n,bold); s=s or ''
+        s=s or ''; f=font(n,bold,text=s)
         if d.textlength(s,font=f)>120:
             while s and d.textlength(s+'…',font=f)>120: s=s[:-1]
             s+='…'
