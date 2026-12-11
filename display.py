@@ -31,27 +31,33 @@ def send(h,img,old=None):
     return raw
 
 def font(n,bold=False,text=''):
-    """Use a CJK-capable Windows font for Japanese and other CJK metadata."""
+    """Select Japanese-capable Windows fonts for Japanese song metadata."""
+    from functools import lru_cache
+    # Check code points numerically to avoid escaped Unicode-range bugs.
     needs_cjk=any(
-        ('\\u3000' <= ch <= '\\u30ff') or
-        ('\\u3400' <= ch <= '\\u9fff') or
-        ('\\uf900' <= ch <= '\\ufaff') or
-        ('\\uac00' <= ch <= '\\ud7af')
+        (0x3000 <= ord(ch) <= 0x30FF)
+        or (0x3400 <= ord(ch) <= 0x9FFF)
+        or (0xF900 <= ord(ch) <= 0xFAFF)
+        or (0xAC00 <= ord(ch) <= 0xD7AF)
         for ch in text
     )
     folder=os.path.join(os.environ.get('WINDIR','C:/Windows'),'Fonts')
     if needs_cjk:
-        candidates=('YuGothB.ttc','YuGothR.ttc','meiryob.ttc','meiryo.ttc','msgothic.ttc') if bold else (
-            'YuGothR.ttc','meiryo.ttc','msgothic.ttc')
+        candidates=(
+            'YuGothB.ttc','yugothb.ttc','meiryob.ttc',
+            'YuGothR.ttc','yugothr.ttc','meiryo.ttc',
+            'msgothic.ttc','msmincho.ttc',
+            'NotoSansCJK-Regular.ttc','NotoSansJP-Regular.ttf'
+        ) if bold else (
+            'YuGothR.ttc','yugothr.ttc','meiryo.ttc',
+            'msgothic.ttc','msmincho.ttc',
+            'YuGothB.ttc','yugothb.ttc','meiryob.ttc',
+            'NotoSansCJK-Regular.ttc','NotoSansJP-Regular.ttf'
+        )
+        candidates+=('segoeui.ttf',)
     else:
         candidates=('segoeuib.ttf','segoeui.ttf') if bold else ('segoeui.ttf',)
     for name in candidates:
-        try:
-            return ImageFont.truetype(os.path.join(folder,name),n)
-        except OSError:
-            continue
-    # Try a CJK font even when an unusual Windows installation lacks Segoe.
-    for name in ('meiryo.ttc','msgothic.ttc','segoeui.ttf'):
         try:
             return ImageFont.truetype(os.path.join(folder,name),n)
         except OSError:
